@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.7.0] - 2026-12-29
+
+### Changed
+
+- fix: list all branches instead of only the first page (#13) (a72715e)
+- test: cover Cloud access-token health refusals and legacy state load (#24) (522fe89)
+- chore(deps): bump vitest to 5.1.0 and @playwright/test to 1.66.1 (#25) (3dc39ac)
+
+
 ## [0.6.0] - 2026-11-07
 
 ### Changed
