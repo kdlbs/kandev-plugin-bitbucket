@@ -64,7 +64,16 @@ func TestCloudListBranchesPagesThroughAllBranches(t *testing.T) {
 		require.Equal(t, "100", r.URL.Query().Get("pagelen"))
 		switch r.URL.Query().Get("page") {
 		case "":
-			_, _ = w.Write([]byte(`{"values":[{"name":"one","target":{"hash":"hash-1"}},{"name":"two","target":{"hash":"hash-2"}}],"next":"/2.0/repositories/acme/widgets/refs/branches?page=2&pagelen=100"}`))
+			values := make([]map[string]string, 100)
+			for i := range values {
+				values[i] = map[string]string{"name": fmt.Sprintf("branch-%d", i)}
+			}
+			encoded, err := json.Marshal(values)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_, _ = fmt.Fprintf(w, `{"values":%s,"next":"/2.0/repositories/acme/widgets/refs/branches?page=2&pagelen=100"}`, encoded)
 		case "2":
 			_, _ = w.Write([]byte(`{"values":[{"name":"three","target":{"hash":"hash-3"}}],"next":"/2.0/repositories/acme/widgets/refs/branches?page=3&pagelen=100"}`))
 		case "3":
@@ -80,12 +89,14 @@ func TestCloudListBranchesPagesThroughAllBranches(t *testing.T) {
 
 	branches, err := client.ListBranches(context.Background(), domain.Repository{Namespace: "acme", Slug: "widgets"})
 	require.NoError(t, err)
+	require.Len(t, branches, 102)
+	for i, branch := range branches[:100] {
+		require.Equal(t, fmt.Sprintf("branch-%d", i), branch.Name)
+	}
 	require.Equal(t, []domain.Branch{
-		{Name: "one", Commit: "hash-1"},
-		{Name: "two", Commit: "hash-2"},
 		{Name: "three", Commit: "hash-3"},
 		{Name: "four", Commit: "hash-4"},
-	}, branches)
+	}, branches[100:])
 }
 
 func TestCloudListBranchesRejectsEndlessPagination(t *testing.T) {

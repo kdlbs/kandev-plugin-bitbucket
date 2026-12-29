@@ -67,9 +67,18 @@ func TestDataCenterListBranchesPagesThroughAllBranches(t *testing.T) {
 		require.Equal(t, "100", r.URL.Query().Get("limit"))
 		switch r.URL.Query().Get("start") {
 		case "0":
-			_, _ = w.Write([]byte(`{"isLastPage":false,"nextPageStart":2,"values":[{"displayId":"one","latestCommit":"commit-1"},{"displayId":"two","latestCommit":"commit-2"}]}`))
-		case "2":
-			_, _ = w.Write([]byte(`{"isLastPage":true,"nextPageStart":2,"values":[{"displayId":"three","latestCommit":"commit-3"},{"displayId":"four","latestCommit":"commit-4"}]}`))
+			values := make([]map[string]string, 100)
+			for i := range values {
+				values[i] = map[string]string{"displayId": fmt.Sprintf("branch-%d", i)}
+			}
+			encoded, err := json.Marshal(values)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_, _ = fmt.Fprintf(w, `{"values":%s,"isLastPage":false,"nextPageStart":100}`, encoded)
+		case "100":
+			_, _ = w.Write([]byte(`{"isLastPage":true,"values":[{"displayId":"three","latestCommit":"commit-3"},{"displayId":"four","latestCommit":"commit-4"}]}`))
 		default:
 			t.Fatalf("unexpected branch start %q", r.URL.Query().Get("start"))
 		}
@@ -84,12 +93,14 @@ func TestDataCenterListBranchesPagesThroughAllBranches(t *testing.T) {
 
 	branches, err := client.ListBranches(context.Background(), domain.Repository{Namespace: "ENG", Slug: "widgets"})
 	require.NoError(t, err)
+	require.Len(t, branches, 102)
+	for i, branch := range branches[:100] {
+		require.Equal(t, fmt.Sprintf("branch-%d", i), branch.Name)
+	}
 	require.Equal(t, []domain.Branch{
-		{Name: "one", Commit: "commit-1"},
-		{Name: "two", Commit: "commit-2"},
 		{Name: "three", Commit: "commit-3"},
 		{Name: "four", Commit: "commit-4"},
-	}, branches)
+	}, branches[100:])
 }
 
 func TestDataCenterListBranchesRejectsEndlessPagination(t *testing.T) {
