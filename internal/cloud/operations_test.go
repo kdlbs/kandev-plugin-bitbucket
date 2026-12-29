@@ -9,9 +9,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"kandev-plugin-bitbucket/internal/domain"
 )
@@ -479,4 +481,88 @@ func mustURL(t *testing.T, raw string) *url.URL {
 	value, err := url.Parse(raw)
 	require.NoError(t, err)
 	return value
+}
+
+func TestCloudAccessTokenHealthReflectsScopedPermissions(t *testing.T) {
+	// A workspace or repository access token proves health through the exact
+	// scoped workspace listing. Health must fail truthfully for missing,
+	// expired, or denied tokens instead of marking a denied connection green
+	// merely because the account profile endpoint is unsupported.
+	for _, test := range []struct {
+		name          string
+		workspacePath string
+		status        int
+		wantStatus    int
+	}{
+		{name: "healthy scoped token", workspacePath: "/2.0/repositories/acme", status: http.StatusOK},
+		{name: "missing or expired token fails truthfully", workspacePath: "/2.0/repositories/acme", status: http.StatusUnauthorized, wantStatus: http.StatusUnauthorized},
+		// A token scoped to another workspace, or one without read access,
+		// gets denied on the configured workspace listing either way.
+		{name: "denied workspace read fails truthfully", workspacePath: "/2.0/repositories/acme", status: http.StatusForbidden, wantStatus: http.StatusForbidden},
+		{name: "wrong workspace token fails truthfully", workspacePath: "/2.0/repositories/acme", status: http.StatusForbidden, wantStatus: http.StatusForbidden},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				assert.Equal(t, test.workspacePath, r.URL.Path)
+				assert.Equal(t, "Bearer scoped-token", r.Header.Get("Authorization"))
+				assert.Equal(t, "1", r.URL.Query().Get("pagelen"))
+				if test.status == http.StatusOK && r.URL.Path == test.workspacePath {
+					_, _ = w.Write([]byte(`{"values":[]}`))
+					return
+				}
+				if r.URL.Path != test.workspacePath {
+					http.NotFound(w, r)
+					return
+				}
+				w.WriteHeader(test.status)
+				_, _ = w.Write([]byte(`{"error": {"message": "scoped token denied"}}`))
+			}))
+			defer server.Close()
+			baseURL, err := url.Parse(server.URL + "/2.0")
+			require.NoError(t, err)
+			client := NewClient(ClientOptions{
+				APIBase: baseURL, HTTPClient: server.Client(), TokenSource: staticTokenSource("scoped-token"),
+				Authentication: Authentication{Mode: AuthenticationAccessToken, Workspace: "acme"},
+			})
+
+			err = client.Health(context.Background())
+			require.Equal(t, int32(1), requests.Load())
+			if test.wantStatus == 0 {
+				require.NoError(t, err)
+				return
+			}
+			var providerErr *domain.ProviderHTTPError
+			require.ErrorAs(t, err, &providerErr)
+			require.Equal(t, test.wantStatus, providerErr.Status)
+		})
+	}
+}
+
+func TestCloudAccountTokenHealthStillVerifiesAccountProfile(t *testing.T) {
+	for _, mode := range []AuthenticationMode{AuthenticationOAuth, AuthenticationAPIToken} {
+		t.Run(string(mode), func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				assert.Equal(t, "/2.0/user", r.URL.Path)
+				if r.URL.Path == "/2.0/user" {
+					_, _ = w.Write([]byte(`{"account_id": "user-1"}`))
+					return
+				}
+				http.NotFound(w, r)
+			}))
+			defer server.Close()
+			baseURL, err := url.Parse(server.URL + "/2.0")
+			require.NoError(t, err)
+			client := NewClient(ClientOptions{
+				APIBase: baseURL, HTTPClient: server.Client(), TokenSource: staticTokenSource("account-token"),
+				Authentication: Authentication{Mode: mode, Email: "dev@example.test"},
+			})
+
+			require.NoError(t, client.Health(context.Background()))
+			require.Equal(t, int32(1), requests.Load())
+		})
+	}
 }
