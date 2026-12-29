@@ -9,9 +9,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"kandev-plugin-bitbucket/internal/domain"
 )
@@ -500,11 +502,12 @@ func TestCloudAccessTokenHealthReflectsScopedPermissions(t *testing.T) {
 		{name: "wrong workspace token fails truthfully", workspacePath: "/2.0/repositories/acme", status: http.StatusForbidden, wantStatus: http.StatusForbidden},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			var paths []string
+			var requests atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				paths = append(paths, r.URL.Path)
-				require.Equal(t, "Bearer scoped-token", r.Header.Get("Authorization"))
-				require.Equal(t, "1", r.URL.Query().Get("pagelen"))
+				requests.Add(1)
+				assert.Equal(t, test.workspacePath, r.URL.Path)
+				assert.Equal(t, "Bearer scoped-token", r.Header.Get("Authorization"))
+				assert.Equal(t, "1", r.URL.Query().Get("pagelen"))
 				if test.status == http.StatusOK && r.URL.Path == test.workspacePath {
 					_, _ = w.Write([]byte(`{"values":[]}`))
 					return
@@ -525,16 +528,14 @@ func TestCloudAccessTokenHealthReflectsScopedPermissions(t *testing.T) {
 			})
 
 			err = client.Health(context.Background())
-			require.NotContains(t, paths, "/2.0/user", "scoped access tokens never touch the account profile")
+			require.Equal(t, int32(1), requests.Load())
 			if test.wantStatus == 0 {
 				require.NoError(t, err)
-				require.Equal(t, []string{test.workspacePath}, paths)
 				return
 			}
 			var providerErr *domain.ProviderHTTPError
 			require.ErrorAs(t, err, &providerErr)
 			require.Equal(t, test.wantStatus, providerErr.Status)
-			require.Equal(t, []string{test.workspacePath}, paths)
 		})
 	}
 }
@@ -542,9 +543,10 @@ func TestCloudAccessTokenHealthReflectsScopedPermissions(t *testing.T) {
 func TestCloudAccountTokenHealthStillVerifiesAccountProfile(t *testing.T) {
 	for _, mode := range []AuthenticationMode{AuthenticationOAuth, AuthenticationAPIToken} {
 		t.Run(string(mode), func(t *testing.T) {
-			var paths []string
+			var requests atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				paths = append(paths, r.URL.Path)
+				requests.Add(1)
+				assert.Equal(t, "/2.0/user", r.URL.Path)
 				if r.URL.Path == "/2.0/user" {
 					_, _ = w.Write([]byte(`{"account_id": "user-1"}`))
 					return
@@ -560,7 +562,7 @@ func TestCloudAccountTokenHealthStillVerifiesAccountProfile(t *testing.T) {
 			})
 
 			require.NoError(t, client.Health(context.Background()))
-			require.Equal(t, []string{"/2.0/user"}, paths)
+			require.Equal(t, int32(1), requests.Load())
 		})
 	}
 }
